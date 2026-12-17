@@ -1,0 +1,9 @@
+ChordType.app/
+words.txt
+bigrams.txt
+trainer/data/
+__pycache__/
+*.pyc
+.env*
+*.pdf
+.DS_Store

@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ChordType practice</title>
+<style>
+  :root { --bg:#f7f6f3; --card:#fff; --ink:#1d1d1f; --mute:#6e6e73; --line:#e3e1dc; --ok:#1f7a4d; --okbg:#e3f3ea; --bad:#b3261e; --badbg:#fbe7e5; --acc:#3b5bdb; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:16px/1.5 -apple-system, system-ui, sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width:760px; margin:0 auto; padding:28px 20px 60px; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  .sub { color:var(--mute); margin:0 0 20px; font-size:14px; }
+  nav { display:flex; gap:6px; margin-bottom:16px; flex-wrap:wrap; }
+  nav button { border:1px solid var(--line); background:var(--card); padding:8px 14px; border-radius:8px; font:inherit; font-size:14px; cursor:pointer; color:var(--ink); }
+  nav button.on { background:var(--ink); color:#fff; border-color:var(--ink); }
+  nav button:focus-visible, .btn:focus-visible { outline:2px solid var(--acc); outline-offset:2px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:22px; }
+  .how { color:var(--mute); font-size:14px; margin:0 0 16px; }
+  .state { display:inline-block; font-size:12px; font-weight:600; padding:2px 8px; border-radius:99px; margin-left:6px; vertical-align:2px; }
+  .state.rec { background:#fff3cd; color:#7a5b00; }
+  .state.live { background:var(--okbg); color:var(--ok); }
+  .target { font-size:22px; margin:0 0 14px; min-height:34px; }
+  .target .ch { background:#e7ebff; color:var(--acc); border-radius:4px; padding:0 4px; font-weight:600; }
+  .big { font-size:48px; font-weight:650; text-align:center; letter-spacing:.02em; margin:18px 0 6px; }
+  .seen { text-align:center; color:var(--mute); min-height:26px; font-family:ui-monospace, Menlo, monospace; }
+  input[type=text], textarea { width:100%; font:inherit; font-size:20px; padding:10px 12px; border:1px solid var(--line); border-radius:8px; background:#fff; color:var(--ink); }
+  textarea { min-height:70px; resize:vertical; }
+  input:focus, textarea:focus { outline:2px solid var(--acc); outline-offset:1px; border-color:transparent; }
+  .row { display:flex; justify-content:space-between; align-items:center; margin-top:12px; color:var(--mute); font-size:14px; }
+  .btn { border:1px solid var(--line); background:#fff; border-radius:8px; padding:6px 12px; font:inherit; font-size:14px; cursor:pointer; color:var(--ink); }
+  .result { margin-top:14px; font-size:18px; line-height:2; }
+  .w { padding:2px 5px; border-radius:4px; margin-right:3px; }
+  .w.ok { background:var(--okbg); color:var(--ok); }
+  .w.bad { background:var(--badbg); color:var(--bad); }
+  .w .exp { font-size:12px; color:var(--mute); margin-left:4px; }
+  .score { margin-top:18px; font-size:14px; color:var(--mute); }
+  .score b { color:var(--ink); }
+  .done { text-align:center; padding:20px 0; }
+  .note { margin-top:14px; font-size:14px; color:var(--mute); }
+  kbd { font:12px ui-monospace, Menlo, monospace; border:1px solid var(--line); border-bottom-width:2px; border-radius:4px; padding:0 5px; background:#fff; }
+</style>
+</head>
+<body>
+<main>
+  <h1>ChordType practice</h1>
+  <p class="sub">Each round is saved so Claude can see exactly where the app gets it wrong. Do them in order the first time.</p>
+  <nav>
+    <button data-mode="normal">1 · Type normally</button>
+    <button data-mode="chord">2 · Chord words</button>
+    <button data-mode="live">3 · Live test</button>
+    <button data-mode="kb">Keyboard check</button>
+  </nav>
+  <section class="card" id="stage"></section>
+  <div class="score" id="score"></div>
+</main>
+<script>
+const NORMAL = [
+  "hey can you send me the link when you get a chance",
+  "i think we should ship this today and fix the rest later",
+  "that sounds good to me, let me know what they say",
+  "the meeting got moved to thursday afternoon",
+  "just checked and it looks like everything is working now",
+  "can we talk about the pricing before the call tomorrow",
+  "honestly i have no idea why it keeps doing that",
+  "thanks for the quick reply, really appreciate it",
+  "we need more people on this project or it will slip",
+  "what time works best for you next week",
+];
+const CHORD = ["wow","the","and","you","that","with","have","this","from","they","what","just","know","like","time","would","about","think","people","because","really","thanks","great","going","today","world","hello","family","dragon","program"];
+// Live test: words in [brackets] are meant to be chorded, the rest typed normally.
+const LIVE = [
+  "[thanks] for sending [that] over",
+  "i [think] the demo went [really] well",
+  "can [you] check [what] time it starts",
+  "[people] love it [because] it is fast",
+  "we are [going] to need a [great] plan",
+  "i [would] like to know more [about] it",
+  "the [dragon] in the game is [wow]",
+  "[hello] from the other side of the [world]",
+];
+
+const $ = s => document.querySelector(s);
+const stage = $("#stage");
+let mode = null, idx = 0, events = [], t0 = 0, startEpoch = 0, pauseTimer = null;
+const scores = JSON.parse(localStorage.getItem("ct-scores") || "{}");
+
+function post(path, body) { return fetch(path, { method: "POST", body: body ? JSON.stringify(body) : "" }).catch(() => {}); }
+function recording(on) {
+  clearInterval(pauseTimer);
+  if (on) { post("/pause"); pauseTimer = setInterval(() => post("/pause"), 30000); }
+  else post("/resume");
+}
+addEventListener("pagehide", () => navigator.sendBeacon("/resume", ""));
+
+function rec(e) {
+  if (!t0) { t0 = e.timeStamp; startEpoch = Date.now(); }
+  events.push({ e: e.type === "keydown" ? "d" : "u", code: e.code, key: e.key, t: Math.round(e.timeStamp - t0), r: e.repeat ? 1 : 0 });
+}
+function resetRec() { events = []; t0 = 0; startEpoch = 0; }
+
+function norm(w) { return w.toLowerCase().replace(/[^a-z']/g, ""); }
+function compare(target, got) {
+  const T = target.split(/\s+/).filter(Boolean), G = got.split(/\s+/).filter(Boolean);
+  // align word by word with a small edit-distance DP so one extra/missing word doesn't fail the rest
+  const n = T.length, m = G.length, D = [...Array(n + 1)].map(() => Array(m + 1).fill(0));
+  for (let i = 0; i <= n; i++) D[i][0] = i;
+  for (let j = 0; j <= m; j++) D[0][j] = j;
+  for (let i = 1; i <= n; i++) for (let j = 1; j <= m; j++)
+    D[i][j] = Math.min(D[i-1][j] + 1, D[i][j-1] + 1, D[i-1][j-1] + (norm(T[i-1].replace(/[\[\]]/g, "")) === norm(G[j-1]) ? 0 : 1));
+  const out = []; let i = n, j = m;
+  while (i > 0 || j > 0) {
+    const tw = i > 0 ? T[i-1] : null, clean = tw && tw.replace(/[\[\]]/g, ""), chord = tw && tw.startsWith("[");
+    if (i > 0 && j > 0 && D[i][j] === D[i-1][j-1] + (norm(clean) === norm(G[j-1]) ? 0 : 1)) {
+      out.unshift({ want: clean, got: G[j-1], ok: norm(clean) === norm(G[j-1]), chord }); i--; j--;
+    } else if (i > 0 && D[i][j] === D[i-1][j] + 1) { out.unshift({ want: clean, got: "", ok: false, chord }); i--; }
+    else { out.unshift({ want: "", got: G[j-1], ok: false, chord: false }); j--; }
+  }
+  return out;
+}
+function renderDiff(words) {
+  return words.map(w => w.ok ? `<span class="w ok">${esc(w.got)}</span>`
+    : `<span class="w bad">${esc(w.got || "∅")}${w.want ? `<span class="exp">→ ${esc(w.want)}</span>` : ""}</span>`).join("");
+}
+function esc(s) { return s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]); }
+
+function bump(key, ok, total) {
+  const s = scores[key] || { ok: 0, total: 0 }; s.ok += ok; s.total += total; scores[key] = s;
+  localStorage.setItem("ct-scores", JSON.stringify(scores)); showScore();
+}
+function showScore() {
+  const parts = [];
+  if (scores.chord) parts.push(`Chords recognised: <b>${scores.chord.ok}/${scores.chord.total}</b>`);
+  if (scores.liveChord) parts.push(`Live chorded words right: <b>${scores.liveChord.ok}/${scores.liveChord.total}</b>`);
+  if (scores.liveTyped) parts.push(`Live typed words left alone: <b>${scores.liveTyped.ok}/${scores.liveTyped.total}</b>`);
+  $("#score").innerHTML = parts.join(" &nbsp;·&nbsp; ") + (parts.length ? ` &nbsp;<button class="btn" id="clr">Reset scores</button>` : "");
+  const c = $("#clr"); if (c) c.onclick = () => { for (const k in scores) delete scores[k]; localStorage.removeItem("ct-scores"); showScore(); };
+}
+
+// ---------- 1. normal typing (app paused, raw keys recorded) ----------
+function normal() {
+  recording(true);
+  if (idx >= NORMAL.length) return finished("Typing recorded. Now do round 2.");
+  resetRec();
+  stage.innerHTML = `<p class="how">ChordType is <b>paused</b><span class="state rec">recording</span>. Type the sentence at your usual speed, then press <kbd>Return</kbd>. This shows how your fingers overlap when you aren't chording, so the app stops mistaking it for chords.</p>
+    <p class="target">${esc(NORMAL[idx])}</p>
+    <input type="text" id="in" autocomplete="off" spellcheck="false" autocapitalize="off">
+    <div class="row"><span>${idx + 1} / ${NORMAL.length}</span></div>`;
+  const inp = $("#in"); inp.focus();
+  const h = e => {
+    if (e.key === "Enter" && e.type === "keydown") {
+      e.preventDefault();
+      post("/save", { kind: "normal", target: NORMAL[idx], typed: inp.value, startEpoch, events });
+      idx++; normal(); return;
+    }
+    rec(e);
+  };
+  inp.addEventListener("keydown", h); inp.addEventListener("keyup", h);
+}
+
+// ---------- 2. chords (app paused, raw keys recorded) ----------
+function chord() {
+  recording(true);
+  if (idx >= CHORD.length) return finished("Chords recorded. Now try round 3.");
+  resetRec();
+  const word = CHORD[idx];
+  stage.innerHTML = `<p class="how">ChordType is <b>paused</b><span class="state rec">recording</span>. Press the letters you'd chord for this word <b>together</b>, the way you naturally would, then let go. <kbd>Backspace</kbd> redoes the word, <kbd>Esc</kbd> skips it.</p>
+    <div class="big">${word}</div><div class="seen" id="seen">&nbsp;</div>
+    <div class="row"><span>${idx + 1} / ${CHORD.length}</span></div>`;
+  const held = new Set(); let keys = [];
+  const down = e => {
+    if (mode !== "chord") return;
+    e.preventDefault();
+    if (e.key === "Escape") { cleanup(); idx++; chord(); return; }
+    if (e.key === "Backspace") { cleanup(); chord(); return; }
+    if (e.repeat || !/^[a-z]$/i.test(e.key)) return;
+    rec(e); held.add(e.code); keys.push(e.key.toLowerCase());
+    $("#seen").textContent = keys.join(" ");
+  };
+  const up = e => {
+    if (mode !== "chord" || !held.has(e.code)) return;
+    rec(e); held.delete(e.code);
+    if (held.size === 0) {
+      const letters = keys.join("");
+      post("/save", { kind: "chord", target: word, letters, startEpoch, events });
+      const plausible = [...letters].every(c => word.includes(c));
+      bump("chord", plausible ? 1 : 0, 1);
+      $("#seen").innerHTML = `${esc(letters)} ${plausible ? "✓" : "· has a letter not in the word"}`;
+      cleanup(); setTimeout(() => { if (mode === "chord") { idx++; chord(); } }, 450);
+    }
+  };
+  function cleanup() { removeEventListener("keydown", down, true); removeEventListener("keyup", up, true); }
+  addEventListener("keydown", down, true); addEventListener("keyup", up, true);
+  stage._cleanup = cleanup;
+}
+
+// ---------- 3. live test (app on) ----------
+function live() {
+  recording(false);
+  if (idx >= LIVE.length) return finished("Live round saved. Tell Claude you're done, and it will read the data.");
+  const s = LIVE[idx];
+  const shown = s.replace(/\[(\w+)\]/g, '<span class="ch">$1</span>');
+  stage.innerHTML = `<p class="how">ChordType is <b>on</b><span class="state live">live</span>. <span class="ch" style="background:#e7ebff;color:var(--acc);border-radius:4px;padding:0 4px;font-weight:600">Blue words</span>: chord them. Everything else: type normally. Fix nothing, just press <kbd>Return</kbd> when done so the mistakes get recorded.</p>
+    <p class="target">${shown}</p>
+    <textarea id="in" autocomplete="off" spellcheck="false"></textarea>
+    <div class="result" id="res"></div>
+    <div class="row"><span>${idx + 1} / ${LIVE.length}</span><span id="hint"></span></div>`;
+  const ta = $("#in"); ta.focus();
+  const startEpoch = Date.now();
+  let submitted = false;
+  ta.addEventListener("keydown", e => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    if (submitted) { idx++; live(); return; }
+    submitted = true;
+    const words = compare(s, ta.value.trim());
+    $("#res").innerHTML = renderDiff(words);
+    $("#hint").textContent = "Return for next";
+    const ch = words.filter(w => w.chord), ty = words.filter(w => w.want && !w.chord);
+    bump("liveChord", ch.filter(w => w.ok).length, ch.length);
+    bump("liveTyped", ty.filter(w => w.ok).length, ty.length);
+    post("/save", { kind: "live", target: s, typed: ta.value, words, startEpoch, endEpoch: Date.now() });
+  });
+}
+
+// ---------- keyboard check (app paused): which keys does the keyboard actually report together? ----------
+const KB = ["think", "thanks", "hello", "dragon", "really", "people", "world", "have"];
+function kb() {
+  recording(true);
+  if (idx >= KB.length) return finished("Keyboard check saved. Tell Claude.");
+  resetRec();
+  const word = KB[idx], want = [...new Set(word)];
+  stage.innerHTML = `<p class="how">ChordType is <b>paused</b><span class="state rec">recording</span>. Press and <b>hold</b> every letter of the word at once. The boxes light up only for keys your keyboard actually reports. Let go to move on, <kbd>Esc</kbd> skips.</p>
+    <div class="big">${word}</div>
+    <div class="seen" id="keys" style="display:flex;gap:8px;justify-content:center;margin-top:10px">${want.map(c => `<span data-k="${c}" style="border:1px solid var(--line);border-radius:6px;padding:6px 12px;font-size:20px">${c}</span>`).join("")}</div>
+    <div class="seen" id="most" style="margin-top:10px">&nbsp;</div>
+    <div class="row"><span>${idx + 1} / ${KB.length}</span></div>`;
+  const held = new Set(); let most = new Set();
+  const paint = () => document.querySelectorAll("#keys span").forEach(el => {
+    const on = held.has(el.dataset.k), seen = most.has(el.dataset.k);
+    el.style.background = on ? "var(--okbg)" : seen ? "#fff3cd" : ""; el.style.color = on ? "var(--ok)" : "";
+  });
+  const down = e => {
+    if (mode !== "kb") return;
+    e.preventDefault();
+    if (e.key === "Escape") { cleanup(); idx++; kb(); return; }
+    if (e.repeat || !/^[a-z]$/i.test(e.key)) return;
+    rec(e); held.add(e.key.toLowerCase());
+    if (held.size >= most.size) most = new Set(held);
+    paint();
+  };
+  const up = e => {
+    if (mode !== "kb" || !/^[a-z]$/i.test(e.key)) return;
+    rec(e); held.delete(e.key.toLowerCase()); paint();
+    if (held.size === 0) {
+      const got = [...most].join(""), missing = want.filter(c => !most.has(c)).join("");
+      $("#most").textContent = missing ? `Most held at once: ${got} · never reported together: ${missing}` : `All ${want.length} keys reported together ✓`;
+      post("/save", { kind: "kb", target: word, mostTogether: got, missing, events });
+      cleanup(); setTimeout(() => { if (mode === "kb") { idx++; kb(); } }, 1200);
+    }
+  };
+  function cleanup() { removeEventListener("keydown", down, true); removeEventListener("keyup", up, true); }
+  addEventListener("keydown", down, true); addEventListener("keyup", up, true);
+  stage._cleanup = cleanup;
+}
+
+function finished(msg) {
+  stage.innerHTML = `<div class="done"><p>${msg}</p><button class="btn" id="again">Do this round again</button></div>`;
+  $("#again").onclick = () => setMode(mode);
+  if (mode !== "live") recording(false);
+}
+
+function setMode(m) {
+  if (stage._cleanup) { stage._cleanup(); stage._cleanup = null; }
+  mode = m; idx = 0;
+  document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b.dataset.mode === m));
+  ({ normal, chord, live, kb })[m]();
+}
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => setMode(b.dataset.mode));
+showScore();
+recording(false);
+stage.innerHTML = `<p class="how">Pick a round above. ChordType stays on until a recording round starts.</p>`;
+</script>
+</body>
+</html>
